@@ -287,7 +287,7 @@ export function computeNetWorthSummary(accounts) {
       case 'credit_card':
         creditCards += bal;
         totalCardLimit += toNumber(acc.credit_limit);
-        monthlyMinDebtService += minPay;
+        if (bal > 0) monthlyMinDebtService += minPay;
         if (bal > 0 && rate > 0) {
           weightedDebtNumerator += bal * rate;
           weightedDebtDenominator += bal;
@@ -296,7 +296,7 @@ export function computeNetWorthSummary(accounts) {
       case 'loan':
         loans += bal;
         totalLoanOriginal += toNumber(acc.original_principal) || bal;
-        monthlyMinDebtService += minPay;
+        if (bal > 0) monthlyMinDebtService += minPay;
         if (bal > 0 && rate > 0) {
           weightedDebtNumerator += bal * rate;
           weightedDebtDenominator += bal;
@@ -304,7 +304,7 @@ export function computeNetWorthSummary(accounts) {
         break;
       case 'other_liability':
         otherLiabilities += bal;
-        monthlyMinDebtService += minPay;
+        if (bal > 0) monthlyMinDebtService += minPay;
         break;
       default:
         break;

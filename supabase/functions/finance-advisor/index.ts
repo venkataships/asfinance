@@ -1021,6 +1021,27 @@ function buildSanitizedFinancialContext(params: {
     byOwner[k].netWorth = byOwner[k].assets - byOwner[k].liabilities;
   }
 
+  const tpDetails = (taxProfile?.paystub_details || {}) as Record<string, unknown>;
+  const tpPlanning = ((tpDetails?.tax_planning as Record<string, unknown>) || {}) as Record<
+    string,
+    unknown
+  >;
+  const syncRules = (tpDetails?.payroll_autosync as Record<string, unknown> | undefined)?.rules;
+  const esppAccruedByAccountId = new Map<number, number>();
+  let totalEsppAccruedCashRules = 0;
+  if (Array.isArray(syncRules)) {
+    for (const r of syncRules as Array<Record<string, unknown>>) {
+      if (r && r.type === 'espp' && r.enabled !== false) {
+        const accrued = Math.max(0, num(r.accrued_cash));
+        const accId = Number(r.account_id || 0);
+        if (accId > 0 && accrued > 0) {
+          esppAccruedByAccountId.set(accId, (esppAccruedByAccountId.get(accId) || 0) + accrued);
+        }
+        totalEsppAccruedCashRules += accrued;
+      }
+    }
+  }
+
   // Accounts list (PII-scrubbed: no VINs, no user_id, optional notes)
   const sanitizedAccounts = activeAccounts.map((a) => {
     const meta = (a.metadata || {}) as Record<string, unknown>;
@@ -1037,13 +1058,23 @@ function buildSanitizedFinancialContext(params: {
       balance_usd: Number(num(a.current_balance).toFixed(2)),
     };
 
-    if (!a.is_liability && num(a.cash_balance) > 0) {
-      item.uninvested_cash_usd = Number(num(a.cash_balance).toFixed(2));
+    const rawCash = Math.max(0, num(a.cash_balance));
+    const lockedEspp = !a.is_liability
+      ? Math.min(rawCash, esppAccruedByAccountId.get(Number(a.id)) || 0)
+      : 0;
+    const deployableCash = Math.max(0, rawCash - lockedEspp);
+    if (!a.is_liability && deployableCash > 0) {
+      item.uninvested_cash_usd = r2(deployableCash);
+    }
+    if (!a.is_liability && lockedEspp > 0) {
+      item.locked_espp_accrued_cash_usd = r2(lockedEspp);
     }
     if (num(a.interest_rate) > 0) item.rate_pct = num(a.interest_rate);
     if (num(a.credit_limit) > 0) item.credit_limit_usd = num(a.credit_limit);
     if (num(a.original_principal) > 0) item.original_principal_usd = num(a.original_principal);
-    if (num(a.minimum_payment) > 0) item.monthly_payment_usd = num(a.minimum_payment);
+    if (num(a.current_balance) > 0 && num(a.minimum_payment) > 0) {
+      item.monthly_payment_usd = num(a.minimum_payment);
+    }
 
     if (meta.real_asset_type === 'gold') {
       item.real_asset_details = {
@@ -1098,8 +1129,6 @@ function buildSanitizedFinancialContext(params: {
       if (sym) restrictedOptionTickers.add(sym);
     }
   }
-  const tpDetails = (taxProfile?.paystub_details || {}) as Record<string, unknown>;
-  const syncRules = (tpDetails?.payroll_autosync as Record<string, unknown> | undefined)?.rules;
   if (Array.isArray(syncRules)) {
     for (const r of syncRules as Array<Record<string, unknown>>) {
       if (r && r.type === 'espp' && r.enabled !== false && r.symbol) {
@@ -1108,9 +1137,7 @@ function buildSanitizedFinancialContext(params: {
       }
     }
   }
-  const rawCustomRestricted = String(
-    (tpDetails?.tax_planning as Record<string, unknown> | undefined)?.restricted_option_tickers || ''
-  );
+  const rawCustomRestricted = String(tpPlanning?.restricted_option_tickers || '');
   for (const tok of rawCustomRestricted.split(/[\s,;]+/)) {
     const sym = tok.trim().toUpperCase();
     if (/^[A-Z0-9.\-^=]{1,14}$/.test(sym)) restrictedOptionTickers.add(sym);
@@ -1225,24 +1252,285 @@ function buildSanitizedFinancialContext(params: {
 
   let recurringBillsMonthly = 0;
   let recurringCreditsMonthly = 0;
+  let recurringBillsEssentialGross = 0;
+  let recurringCreditsEssential = 0;
+  let recurringBillsDiscretionaryGross = 0;
+  let recurringCreditsDiscretionary = 0;
+  const recurringBillsItems: Array<Record<string, unknown>> = [];
+  const activeExpenseBills: Array<{
+    id: number;
+    name: string;
+    category: string;
+    monthlyAmt: number;
+    isEssential: boolean;
+  }> = [];
+
   for (const b of bills) {
     if (!b.is_active) continue;
     const amt = Math.abs(num(b.amount));
     const monthlyAmt =
       b.cadence === 'annual' ? amt / 12 : b.cadence === 'quarterly' ? amt / 3 : amt;
-    if (b.entry_type === 'credit') recurringCreditsMonthly += monthlyAmt;
-    else recurringBillsMonthly += monthlyAmt;
+    const isCredit = b.entry_type === 'credit';
+    const isEss = Boolean(b.is_essential);
+    const noteStr = String(b.notes || '').trim();
+    const isEst = /\[Est\.\]|\(Est\.\)/i.test(`${String(b.name || '')} ${noteStr}`);
+
+    if (isCredit) {
+      recurringCreditsMonthly += monthlyAmt;
+      if (isEss) recurringCreditsEssential += monthlyAmt;
+      else recurringCreditsDiscretionary += monthlyAmt;
+    } else {
+      recurringBillsMonthly += monthlyAmt;
+      if (isEss) recurringBillsEssentialGross += monthlyAmt;
+      else recurringBillsDiscretionaryGross += monthlyAmt;
+      activeExpenseBills.push({
+        id: Number(b.id || 0),
+        name: String(b.name || ''),
+        category: String(b.category || ''),
+        monthlyAmt,
+        isEssential: isEss,
+      });
+    }
+
+    recurringBillsItems.push(
+      compactObj({
+        name: String(b.name || ''),
+        category: String(b.category || ''),
+        monthly_usd: r2(monthlyAmt),
+        entry_type: isCredit ? 'credit' : 'expense',
+        is_essential: isEss,
+        is_estimate: isEst ? true : undefined,
+        notes: noteStr || undefined,
+      })
+    );
   }
   const recurringMonthlyTotal = Math.max(0, recurringBillsMonthly - recurringCreditsMonthly);
+  const recurringBillsEssentialNet = Math.max(
+    0,
+    recurringBillsEssentialGross - recurringCreditsEssential
+  );
+  const recurringBillsDiscretionaryNet = Math.max(
+    0,
+    recurringBillsDiscretionaryGross - recurringCreditsDiscretionary
+  );
 
   const budgetMap: Record<string, number> = {};
   for (const b of budgets) {
     budgetMap[String(b.category)] = num(b.monthly_limit);
   }
 
-  const brokerageCashForCsp = activeAccounts
-    .filter((a) => a.category === 'investment')
-    .reduce((sum, a) => sum + num(a.cash_balance), 0);
+  let brokerageCashForCsp = 0;
+  let totalLockedEsppInAccounts = 0;
+  for (const a of activeAccounts) {
+    if (a.category !== 'investment') continue;
+    const rawCash = Math.max(0, num(a.cash_balance));
+    const locked = Math.min(rawCash, esppAccruedByAccountId.get(Number(a.id)) || 0);
+    brokerageCashForCsp += Math.max(0, rawCash - locked);
+    totalLockedEsppInAccounts += locked;
+  }
+  const totalLockedEsppCash =
+    totalLockedEsppInAccounts > 0 ? totalLockedEsppInAccounts : totalEsppAccruedCashRules;
+
+  const paystubSnapshot = taxProfile
+    ? buildPaystubSnapshot(taxProfile, primaryName, spouseName)
+    : undefined;
+  const paystubMonthlyNetTakeHome = num(
+    (paystubSnapshot as Record<string, unknown> | undefined)?.combined_summary
+      ? (
+          (paystubSnapshot as Record<string, unknown>).combined_summary as Record<
+            string,
+            unknown
+          >
+        )?.combined_monthly_net_base_take_home
+      : 0
+  );
+
+  // Loan double-count detection (loan minimum payments already logged in active recurring_bills)
+  const matchedBillIds = new Set<number>();
+  const matchedLoanPairs: Array<{
+    loan_name: string;
+    loan_min_payment_usd: number;
+    matched_bill_name: string;
+    bill_monthly_usd: number;
+  }> = [];
+  let loanMinsAlreadyInBills = 0;
+  let unmatchedLoanMins = 0;
+  let activeCreditCardMins = 0;
+
+  const normalizeName = (v: unknown) =>
+    String(v || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+  for (const a of activeAccounts) {
+    if (!a.is_liability) continue;
+    const bal = num(a.current_balance);
+    const minPay = num(a.minimum_payment);
+    if (bal <= 0 || minPay <= 0) continue;
+
+    if (a.category === 'credit_card') {
+      activeCreditCardMins += minPay;
+      continue;
+    }
+
+    if (a.category === 'loan' || a.category === 'other_liability') {
+      const loanText = `${normalizeName(a.name)} ${normalizeName(a.subtype)} ${normalizeName(a.institution)}`;
+      let matchedBill: (typeof activeExpenseBills)[number] | null = null;
+
+      for (const bill of activeExpenseBills) {
+        if (matchedBillIds.has(bill.id)) continue;
+        const pctDiff = Math.abs(bill.monthlyAmt - minPay) / Math.max(1, minPay);
+        const isDebtCat = ['Housing', 'Transportation & Gas', 'Debt & Loan Payments'].includes(
+          bill.category
+        );
+        const billText = normalizeName(bill.name);
+
+        const isKeywordMatch =
+          pctDiff <= 0.15 &&
+          ((loanText.includes('indis') && billText.includes('indis')) ||
+            (loanText.includes('hdfc') && billText.includes('indis')) ||
+            (loanText.includes('mortgage') && billText.includes('mortgage')) ||
+            ((loanText.includes('tesla') || loanText.includes('auto')) &&
+              (billText.includes('car') ||
+                billText.includes('tesla') ||
+                billText.includes('auto'))));
+
+        if ((pctDiff <= 0.12 && isDebtCat) || isKeywordMatch) {
+          matchedBill = bill;
+          break;
+        }
+      }
+
+      if (matchedBill) {
+        matchedBillIds.add(matchedBill.id);
+        loanMinsAlreadyInBills += minPay;
+        matchedLoanPairs.push({
+          loan_name: String(a.name || ''),
+          loan_min_payment_usd: r2(minPay),
+          matched_bill_name: matchedBill.name,
+          bill_monthly_usd: r2(matchedBill.monthlyAmt),
+        });
+      } else {
+        unmatchedLoanMins += minPay;
+      }
+    }
+  }
+
+  const incrementalDebtMinimums = unmatchedLoanMins + activeCreditCardMins;
+  const trueMonthlyOutflowNet = recurringMonthlyTotal + incrementalDebtMinimums;
+  const trueMonthlyOutflowGross = recurringBillsMonthly + incrementalDebtMinimums;
+  const budgetTakeHome = num(budgetMap['_monthly_take_home']);
+
+  // Liquidity & Free Cash Reconciliation
+  const bankCashUsd = num(byCategory.bank);
+  const deployableBrokerageCashUsd = brokerageCashForCsp;
+  const totalLiquidCashUsd = bankCashUsd + deployableBrokerageCashUsd;
+
+  const holdingsByAccId = new Map<number, typeof sanitizedHoldings>();
+  for (const sh of sanitizedHoldings) {
+    // find account id from original holdings list isn't on sanitizedHoldings; compute from holdings directly below
+    void sh;
+  }
+  const accHasHoldingsSet = new Set<number>();
+  let sellableNonRestrictedSecurities = 0;
+  let restrictedEmployerSecurities = 0;
+  for (const h of holdings) {
+    const accId = Number(h.account_id);
+    if (!accMap.has(accId)) continue;
+    accHasHoldingsSet.add(accId);
+    const val = num(h.shares) * num(h.last_price);
+    const symUpper = String(h.symbol || '').trim().toUpperCase();
+    const isRestricted =
+      h.holding_type === 'rsu' ||
+      h.holding_type === 'espp' ||
+      restrictedOptionTickers.has(symUpper);
+    if (isRestricted) restrictedEmployerSecurities += val;
+    else sellableNonRestrictedSecurities += val;
+  }
+  for (const a of activeAccounts) {
+    if (a.category !== 'investment') continue;
+    const accId = Number(a.id);
+    if (accHasHoldingsSet.has(accId)) continue;
+    const flatEq = Math.max(0, num(a.current_balance) - num(a.cash_balance));
+    if (flatEq <= 0) continue;
+    const isEmpAcct = /rsu|espp/i.test(`${String(a.subtype || '')} ${String(a.name || '')}`);
+    if (isEmpAcct) restrictedEmployerSecurities += flatEq;
+    else sellableNonRestrictedSecurities += flatEq;
+  }
+  const sellableNowTotalLiquidity = totalLiquidCashUsd + sellableNonRestrictedSecurities;
+
+  const promoAccountIdSet = new Set<number>(
+    promos
+      .filter((p) => !p.is_paid_off && num(p.promo_balance) > 0)
+      .map((p) => Number(p.account_id))
+  );
+  const zeroPctPromoBalancesUsd = activePromos.reduce((s, p) => s + p.promo_balance_usd, 0);
+  let promoCardsStatementBalUsd = 0;
+  let nonPromoCardFloatUsd = 0;
+  for (const a of activeAccounts) {
+    if (a.category !== 'credit_card') continue;
+    const bal = Math.max(0, num(a.current_balance));
+    if (bal <= 0) continue;
+    if (promoAccountIdSet.has(Number(a.id))) promoCardsStatementBalUsd += bal;
+    else nonPromoCardFloatUsd += bal;
+  }
+  const allCreditCardBalancesUsd = promoCardsStatementBalUsd + nonPromoCardFloatUsd;
+  const planned529AnnualUsd = Math.max(0, num(tpPlanning.planned_529_annual));
+  const expectedBabyDeliveryOopUsd = tpPlanning.expecting_child
+    ? Math.max(0, num(tpPlanning.expected_delivery_oop_buffer))
+    : 0;
+  const totalPlannedNearTermCommitmentsUsd = planned529AnnualUsd + expectedBabyDeliveryOopUsd;
+  const freeCashAfterPromoAndCommitmentsUsd =
+    totalLiquidCashUsd - promoCardsStatementBalUsd - totalPlannedNearTermCommitmentsUsd;
+  const freeCashAfterAllCardsAndCommitmentsUsd =
+    totalLiquidCashUsd - allCreditCardBalancesUsd - totalPlannedNearTermCommitmentsUsd;
+
+  const cashFlowAndLiquidityReconciliation = compactObj({
+    monthly_cash_flow: compactObj({
+      recurring_bills_gross_usd: r2(recurringBillsMonthly),
+      recurring_credits_monthly_usd: r2(recurringCreditsMonthly),
+      recurring_bills_net_usd: r2(recurringMonthlyTotal),
+      recurring_bills_essential_net_usd: r2(recurringBillsEssentialNet),
+      recurring_bills_discretionary_net_usd: r2(recurringBillsDiscretionaryNet),
+      loans_already_included_in_recurring_bills:
+        matchedLoanPairs.length > 0 ? matchedLoanPairs : undefined,
+      loan_minimums_already_in_recurring_bills_usd: r2(loanMinsAlreadyInBills),
+      unmatched_loan_minimums_usd: r2(unmatchedLoanMins),
+      active_credit_card_minimums_usd: r2(activeCreditCardMins),
+      incremental_debt_minimums_not_in_bills_usd: r2(incrementalDebtMinimums),
+      true_monthly_outflow_net_usd: r2(trueMonthlyOutflowNet),
+      true_monthly_outflow_gross_before_credits_usd: r2(trueMonthlyOutflowGross),
+      reconciled_monthly_surplus_paystub_basis_usd:
+        paystubMonthlyNetTakeHome > 0
+          ? r2(paystubMonthlyNetTakeHome - trueMonthlyOutflowNet)
+          : undefined,
+      reconciled_monthly_surplus_budget_basis_usd:
+        budgetTakeHome > 0 ? r2(budgetTakeHome - trueMonthlyOutflowNet) : undefined,
+    }),
+    liquidity_and_free_cash: compactObj({
+      bank_cash_usd: r2(bankCashUsd),
+      deployable_brokerage_cash_usd: r2(deployableBrokerageCashUsd),
+      total_liquid_cash_usd: r2(totalLiquidCashUsd),
+      locked_espp_accrued_cash_usd: r2(totalLockedEsppCash),
+      sellable_now_non_restricted_securities_usd: r2(sellableNonRestrictedSecurities),
+      restricted_employer_securities_usd: r2(restrictedEmployerSecurities),
+      sellable_now_total_liquidity_usd: r2(sellableNowTotalLiquidity),
+      zero_pct_promo_balances_usd: r2(zeroPctPromoBalancesUsd),
+      promo_cards_total_statement_balance_usd: r2(promoCardsStatementBalUsd),
+      non_promo_credit_card_float_usd: r2(nonPromoCardFloatUsd),
+      all_credit_card_balances_usd: r2(allCreditCardBalancesUsd),
+      planned_529_annual_usd: r2(planned529AnnualUsd),
+      expected_baby_delivery_oop_usd: r2(expectedBabyDeliveryOopUsd),
+      total_planned_near_term_commitments_usd: r2(totalPlannedNearTermCommitmentsUsd),
+      free_cash_after_promo_cards_and_commitments_usd: r2(freeCashAfterPromoAndCommitmentsUsd),
+      free_cash_after_all_cards_and_commitments_usd: r2(freeCashAfterAllCardsAndCommitmentsUsd),
+      emergency_runway_months_free_cash:
+        trueMonthlyOutflowNet > 0
+          ? r2(freeCashAfterPromoAndCommitmentsUsd / trueMonthlyOutflowNet)
+          : undefined,
+    }),
+  });
 
   const summaryBlock = {
     as_of_date: today,
@@ -1327,10 +1615,12 @@ function buildSanitizedFinancialContext(params: {
     recurring_bills_monthly_baseline_usd: r2(recurringMonthlyTotal),
     recurring_credits_monthly_usd:
       recurringCreditsMonthly > 0 ? r2(recurringCreditsMonthly) : undefined,
+    recurring_bills_breakdown: recurringBillsItems.length > 0 ? recurringBillsItems : undefined,
+    cash_flow_and_liquidity_reconciliation: cashFlowAndLiquidityReconciliation,
     budgets: Object.keys(budgetMap).length > 0 ? budgetMap : undefined,
-    tax_and_comp_profile: taxProfile
-      ? buildPaystubSnapshot(taxProfile, primaryName, spouseName)
-      : 'Not filled in yet — remind user they can fill in the zero-PII Paystub & Tax Engine panel for exact paycheck, withholding, and IRS headroom math.',
+    tax_and_comp_profile:
+      paystubSnapshot ||
+      'Not filled in yet — remind user they can fill in the zero-PII Paystub & Tax Engine panel for exact paycheck, withholding, and IRS headroom math.',
   };
 
   return {
@@ -1466,9 +1756,10 @@ Deno.serve(async (req: Request) => {
       '2. Be concrete, quantitative, and structured: use clear Markdown headings, bullet points, exact dollar figures, percentages, and prioritized action steps.',
       '3. Tax & Paystub Optimization ("tax cheat codes"): Analyze 2026 IRS & OBBBA rules ($24,500 employee 401k Trad+Roth, $72,000 total 415(c) Mega Backdoor Roth, HSA $4,400 self / $8,750 family incl. employer seed, Healthcare FSA $3,400 / LPFSA rules, Dependent Care FSA $7,500 MFJ / $3,750 MFS, ESPP §423 $25,000 FMV limit & qualifying disposition, Social Security wage base $184,500, standard deduction $32,200 MFJ / $16,100 single, OBBBA 2026 SALT cap $40,400 phasing down 30% above $505,000 MAGI to $10,000 floor, Child Tax Credit $2,200 phasing out above $400,000 MFJ, $1,000 Section 530A newborn Trump Account seed via Form 4547). When populated, audit itemized deductions vs. W-4 Step 4(b) deductions, state withholding allowances (for NY IT-2104, remember NY Schedule A excludes NY state income tax and phases out itemized deductions at higher NY AGI, and NY 529 offers up to $10,000/yr MFJ NY deduction), 2025 prior-year Safe Harbor (110% if 2025 AGI > $150k MFJ, or 90% of current-year tax), capital loss carryforward strategy ($3,000 ordinary offset + unlimited tax-free capital gain shielding for post-vest RSUs, covered call assignments, or rebalancing), upcoming baby timing (Dec 31 vs. Jan 1 tax-year cutoff, 30-day QLE for Family HSA & DCFSA, two-plan-year delivery OOP max & NY PFL), and US/India cross-border reporting reminders (FBAR/Form 8938) when India assets exist.',
       '4. Debt & 0% Promos: Always flag upcoming 0% balance transfer expirations and compute exact monthly payoff cash needed vs. liquid cash runway, and compare mortgage/auto loan APRs against after-tax risk-free yield.',
-      '5. Covered Calls (CC), Cash-Secured Puts (CSP) & Capital Deployment: STRICT COMPLIANCE GUARDRAIL: NEVER recommend covered calls, cash-secured puts, collars, short sales, margin pledging, or any options/hedging trades on any ticker listed in options_income_readiness.employer_restricted_no_options_tickers (employer stock from RSU/ESPP grants across any household account), as corporate insider trading policies ban employee and household member derivatives on company stock. For restricted employer shares, only discuss outright sales/diversification during open trading windows and ESPP qualifying disposition timing. Otherwise, ONLY reference non-restricted eligible 100-share lots in covered_call_eligible_lots, actual available brokerage/IRA cash, and any tracked open trades in options_income_readiness.active_tracked_options. Emphasize low-to-medium risk discipline (position sizing, avoiding earnings week, 15–25 delta OTM strikes, 30–45 DTE, Treasury/SGOV/FDLXX state-tax-free double-dip collateral, defined-risk Put Credit Spreads for expensive tickers, and never risking emergency fund or 0% promo payoff cash). When a trade moves ITM or against the user, quantitatively compare (a) rolling up/down & out for a net credit (checking annualized roll yield on added days), (b) accepting assignment / Wheel transition (factoring capital loss carryforward tax shield), vs (c) closing for a loss (warning on the 30-day IRS wash-sale rule across taxable & IRA accounts).',
-      '6. Privacy & Safety: Never ask for SSN, home street address, full account numbers, or passwords. Include a brief one-line reminder on major tax/legal strategies to verify with a CPA when executing.',
-      '7. Keep responses concise and high-signal; avoid repetition or unnecessary filler so guidance stays crisp and actionable.',
+      '5. Covered Calls (CC), Cash-Secured Puts (CSP) & Capital Deployment: STRICT COMPLIANCE GUARDRAIL: NEVER recommend covered calls, cash-secured puts, collars, short sales, margin pledging, or any options/hedging trades on any ticker listed in options_income_readiness.employer_restricted_no_options_tickers (employer stock from RSU/ESPP grants across any household account), as corporate insider trading policies ban employee and household member derivatives on company stock. For restricted employer shares, only discuss outright sales/diversification during open trading windows and ESPP qualifying disposition timing. Otherwise, ONLY reference non-restricted eligible 100-share lots in covered_call_eligible_lots, actual available brokerage/IRA cash, and any tracked open trades in options_income_readiness.active_tracked_options. Emphasize low-to-medium risk discipline (position sizing, avoiding earnings week, 15–25 delta OTM strikes, 30–45 DTE, defined-risk Put Credit Spreads for expensive tickers, and never risking emergency fund or 0% promo payoff cash). For idle brokerage cash sweeps and Treasury collateral: NEVER recommend FDLXX (a Fidelity mutual fund) for Robinhood (no mutual funds) or Charles Schwab (~$75 transaction fee); recommend commission-free Treasury ETFs (SGOV, USFR, or VBIL) for Robinhood, Schwab, or any brokerage, SNSXX for Schwab mutual-fund sweeps, FDLXX strictly for Fidelity accounts only, and VUSXX strictly for Vanguard accounts only. When a trade moves ITM or against the user, quantitatively compare (a) rolling up/down & out for a net credit (checking annualized roll yield on added days), (b) accepting assignment / Wheel transition (factoring capital loss carryforward tax shield), vs (c) closing for a loss (warning on the 30-day IRS wash-sale rule across taxable & IRA accounts).',
+      '6. Cash Flow, Debt & Liquidity Accuracy: Always use `cash_flow_and_liquidity_reconciliation` as the authoritative source for monthly outflow, surplus, sellable-now liquidity, and free cash. NEVER subtract loan minimum payments listed in `loans_already_included_in_recurring_bills` on top of `recurring_bills` (they are already counted inside `recurring_bills`). NEVER include `locked_espp_accrued_cash_usd` inside sellable-now liquidity or free cash. When computing free cash, deduct `promo_cards_total_statement_balance_usd` (noting any minor difference vs `zero_pct_promo_balances_usd`), `total_planned_near_term_commitments_usd` (planned 529 + baby reserve), and explicitly call out `non_promo_credit_card_float_usd`. Clearly flag any bills/expenses marked `is_estimate: true` (`[Est.]`) as editable household estimates.',
+      '7. Privacy & Safety: Never ask for SSN, home street address, full account numbers, or passwords. Include a brief one-line reminder on major tax/legal strategies to verify with a CPA when executing.',
+      '8. Keep responses concise and high-signal; avoid repetition or unnecessary filler so guidance stays crisp and actionable.',
       '',
       '=== LIVE HOUSEHOLD FINANCIAL SNAPSHOT (ANONYMIZED, RLS-VERIFIED) ===',
       jsonContext,

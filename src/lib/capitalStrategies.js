@@ -62,7 +62,7 @@ export const RISK_PROFILES = {
   },
 };
 
-export const TBILL_BENCHMARK_YIELD = 0.042; // ~4.2% T-Bill / SGOV / FDLXX benchmark
+export const TBILL_BENCHMARK_YIELD = 0.042; // ~4.2% T-Bill / SGOV / USFR / SNSXX benchmark
 
 export const NO_STATE_INCOME_TAX_STATES = new Set([
   'AK',

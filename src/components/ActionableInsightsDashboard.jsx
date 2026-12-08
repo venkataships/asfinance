@@ -511,9 +511,9 @@ export function buildActionableInsights({
       title: `${formatCurrency(brokerageCash, { decimals: 0 })} Uninvested Brokerage Cash`,
       impactLabel: `~${formatCurrency(annualYield, { decimals: 0 })}/yr @ 4.2% T-Bills`,
       impactUsd: annualYield,
-      summary: 'Confirm idle brokerage cash is swept into a Treasury money market fund (e.g., SGOV / USFR / SPAXX — NY state-tax exempt on Treasury interest!) or deployed toward your highest-priority goal.',
+      summary: 'Confirm idle brokerage cash is swept into a Treasury ETF or native money market fund (e.g., SGOV / USFR ETFs at any brokerage, or SNSXX at Schwab / FDLXX at Fidelity only — NY state-tax exempt on Treasury interest!) or deployed toward your highest-priority goal.',
       steps: [
-        'In NY, Treasury-only funds (SGOV/USFR/FDLXX) avoid NY state income tax (~6%+), boosting after-tax yield vs standard bank HYSA.',
+        'In NY, Treasury-only ETFs (SGOV / USFR — commission-free at Robinhood, Schwab & any brokerage) or native Treasury MMFs (SNSXX at Schwab; FDLXX at Fidelity only — avoid buying Fidelity mutual funds at Robinhood/Schwab) avoid NY state income tax (~6%+), boosting after-tax yield vs standard bank HYSA.',
       ],
       navAction: { label: 'Open Capital Desk', tab: 'strategies' },
       aiPrompt: `We have ${formatCurrency(brokerageCash, { decimals: 0 })} in uninvested brokerage cash. Should we park it in NY state-tax-exempt T-Bills (SGOV/USFR), run conservative CSPs, or allocate to index funds/0% promo payoff?`,

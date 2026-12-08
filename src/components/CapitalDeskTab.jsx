@@ -945,7 +945,9 @@ export default function CapitalDeskTab({
                   {mask(formatCurrency(analysis.sleeves.tbillAllocation, { decimals: 0 }))}
                 </div>
                 <p className="text-[11px] text-zinc-400">
-                  Park in <strong>SGOV / USFR / FDLXX</strong> or 4–13 week T-Bill ladder (~4.2%
+                  Park in <strong>SGOV / USFR</strong> (any brokerage),{' '}
+                  <strong>SNSXX</strong> (Schwab) / <strong>FDLXX</strong> (Fidelity only), or a
+                  4–13 week T-Bill ladder (~4.2%
                   {analysis.isStateIncomeTaxFree
                     ? ''
                     : `, state-tax free ≈ ${analysis.tbillTaxEquivHysaPct}% HYSA`}
@@ -962,7 +964,10 @@ export default function CapitalDeskTab({
                   {mask(formatCurrency(analysis.sleeves.cspAllocation, { decimals: 0 }))}
                 </div>
                 <p className="text-[11px] text-zinc-400">
-                  Keep collateral in a Treasury money market (<strong>FDLXX / VUSXX / SNSXX</strong>) while selling{' '}
+                  Keep collateral in a brokerage-native Treasury ETF/MMF (
+                  <strong>SGOV / USFR</strong> at any brokerage, <strong>SNSXX</strong> at Schwab,{' '}
+                  <strong>FDLXX</strong> at Fidelity only, <strong>VUSXX</strong> at Vanguard only)
+                  while selling{' '}
                   <strong>{Math.round(analysis.risk.targetDelta * 100)}Δ</strong> puts (30–45 DTE) — earns{' '}
                   <strong>double-dip yield</strong> (T-Bill + option premium). Cap any single ticker at{' '}
                   <strong>{mask(formatCurrency(analysis.sleeves.maxPerTickerCollateral, { decimals: 0 }))}</strong>.
@@ -1414,7 +1419,10 @@ export default function CapitalDeskTab({
                   </span>
                 </div>
                 <p className="text-[11px] text-zinc-400">
-                  Hold 4-week / 13-week US Treasury Bills or Treasury-only ETFs/MMFs (<strong>SGOV</strong>, <strong>USFR</strong>, <strong>FDLXX</strong>, <strong>VUSXX</strong>).{' '}
+                  Hold 4-week / 13-week US Treasury Bills or brokerage-matched Treasury ETFs/MMFs (
+                  <strong>SGOV</strong> or <strong>USFR</strong> at any brokerage including Robinhood/Schwab;{' '}
+                  <strong>SNSXX</strong> at Schwab; <strong>FDLXX</strong> at Fidelity only;{' '}
+                  <strong>VUSXX</strong> at Vanguard only).{' '}
                   {analysis.isStateIncomeTaxFree
                     ? 'Earns ~4.2% risk-free while securing CSPs.'
                     : `In ${analysis.stateCode || 'high-tax states'}, Treasury interest is exempt from state income tax — ~4.2% T-Bills equal ~${analysis.tbillTaxEquivHysaPct}% taxable bank HYSA!`}
