@@ -17,6 +17,8 @@ import {
   Pencil,
   Check,
   X,
+  Copy,
+  Code2,
 } from 'lucide-react';
 import {
   computeHouseholdPaystubSummary,
@@ -311,7 +313,45 @@ export default function AdvisorTab({
   const [streamingText, setStreamingText] = useState('');
   const [streamingStatus, setStreamingStatus] = useState('');
   const [chatError, setChatError] = useState('');
+  const [copiedMsgKey, setCopiedMsgKey] = useState(null);
+  const [rawViewByKey, setRawViewByKey] = useState({});
   const chatEndRef = useRef(null);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyRaw = async (text, msgKey) => {
+    const raw = String(text ?? '');
+    if (!raw) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(raw);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = raw;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedMsgKey(msgKey);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedMsgKey(null), 2000);
+  };
+
+  const toggleRawView = (msgKey) => {
+    setRawViewByKey((prev) => ({ ...prev, [msgKey]: !prev[msgKey] }));
+  };
 
   useEffect(() => {
     if (initialPrompt) {
@@ -711,6 +751,8 @@ export default function AdvisorTab({
     userStartedNewChatRef.current = true;
     setMessages([]);
     setChatError('');
+    setRawViewByKey({});
+    setCopiedMsgKey(null);
     setHistoryOpen(false);
     if (onChangeActiveThreadId) onChangeActiveThreadId(null);
   };
@@ -718,6 +760,8 @@ export default function AdvisorTab({
   const handleSelectThread = (threadId) => {
     userStartedNewChatRef.current = false;
     setChatError('');
+    setRawViewByKey({});
+    setCopiedMsgKey(null);
     if (onChangeActiveThreadId) onChangeActiveThreadId(threadId);
     setHistoryOpen(false);
   };
@@ -1306,47 +1350,131 @@ export default function AdvisorTab({
               </div>
             </div>
           ) : (
-            messages.map((m, idx) => (
-              <div
-                key={idx}
-                className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
+            messages.map((m, idx) => {
+              const msgKey = m.id ?? idx;
+              const isRaw = Boolean(rawViewByKey[msgKey]);
+              const isCopied = copiedMsgKey === msgKey;
+              return (
                 <div
-                  className={`max-w-[90%] rounded-2xl px-4 py-3 sm:max-w-[82%] ${
-                    m.role === 'user'
-                      ? 'border border-emerald-500/30 bg-emerald-500/15 text-xs text-zinc-100 sm:text-[13px]'
-                      : 'border border-zinc-800 bg-zinc-900/70 text-zinc-200'
-                  }`}
+                  key={msgKey}
+                  className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
-                  {m.role === 'assistant' && (
-                    <div className="mb-2 space-y-1.5 border-b border-zinc-800/80 pb-1.5 text-[10px] text-zinc-500">
-                      <div className="flex items-center justify-between gap-4">
-                        <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
-                          <Sparkles className="h-3 w-3" />
-                          {MODELS.find((x) => x.id === m.model)?.label ||
-                            (m.model === 'claude-haiku-4-5' ? 'Claude Haiku 4.5' : m.model) ||
-                            'AI Advisor'}
-                        </span>
-                        {m.usage?.total_tokens && (
-                          <span className="font-mono">{m.usage.total_tokens.toLocaleString()} tokens</span>
+                  <div
+                    className={`max-w-[90%] rounded-2xl px-4 py-3 sm:max-w-[82%] ${
+                      m.role === 'user'
+                        ? 'border border-emerald-500/30 bg-emerald-500/15 text-xs text-zinc-100 sm:text-[13px]'
+                        : 'border border-zinc-800 bg-zinc-900/70 text-zinc-200'
+                    }`}
+                  >
+                    {m.role === 'assistant' && (
+                      <div className="mb-2 space-y-1.5 border-b border-zinc-800/80 pb-1.5 text-[10px] text-zinc-500">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
+                            <Sparkles className="h-3 w-3" />
+                            {MODELS.find((x) => x.id === m.model)?.label ||
+                              (m.model === 'claude-haiku-4-5' ? 'Claude Haiku 4.5' : m.model) ||
+                              'AI Advisor'}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {m.usage?.total_tokens && (
+                              <span className="font-mono">{m.usage.total_tokens.toLocaleString()} tokens</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => toggleRawView(msgKey)}
+                              title={isRaw ? 'Show formatted Markdown' : 'Show raw Markdown'}
+                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 transition ${
+                                isRaw
+                                  ? 'border-sky-500/40 bg-sky-500/15 text-sky-200'
+                                  : 'border-zinc-700/80 bg-zinc-950/70 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                              }`}
+                            >
+                              <Code2 className="h-2.5 w-2.5" />
+                              {isRaw ? 'Formatted' : 'Raw'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyRaw(m.text, msgKey)}
+                              title="Copy raw Markdown response"
+                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 transition ${
+                                isCopied
+                                  ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
+                                  : 'border-zinc-700/80 bg-zinc-950/70 text-zinc-400 hover:border-emerald-500/40 hover:text-emerald-200'
+                              }`}
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check className="h-2.5 w-2.5" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-2.5 w-2.5" />
+                                  Copy Raw
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                        {m.fallbackNote && (
+                          <div className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
+                            {m.fallbackNote}
+                          </div>
                         )}
                       </div>
-                      {m.fallbackNote && (
-                        <div className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
-                          {m.fallbackNote}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    )}
 
-                  {m.role === 'user' ? (
-                    <p className="whitespace-pre-wrap leading-relaxed">{m.text}</p>
-                  ) : (
-                    <FormattedReply text={m.text} />
-                  )}
+                    {m.role === 'user' ? (
+                      <p className="whitespace-pre-wrap leading-relaxed">{m.text}</p>
+                    ) : isRaw ? (
+                      <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-800 bg-zinc-950/90 p-3 font-mono text-[11px] leading-relaxed text-zinc-200 select-text">
+                        {m.text}
+                      </pre>
+                    ) : (
+                      <FormattedReply text={m.text} />
+                    )}
+
+                    {m.role === 'assistant' && (
+                      <div className="mt-3 flex items-center justify-end gap-2 border-t border-zinc-800/70 pt-2 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => toggleRawView(msgKey)}
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-1 transition ${
+                            isRaw
+                              ? 'border-sky-500/40 bg-sky-500/15 text-sky-200'
+                              : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                          }`}
+                        >
+                          <Code2 className="h-3 w-3" />
+                          {isRaw ? 'Formatted View' : 'View Raw'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyRaw(m.text, msgKey)}
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-1 transition ${
+                            isCopied
+                              ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
+                              : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-emerald-500/40 hover:text-emerald-200'
+                          }`}
+                        >
+                          {isCopied ? (
+                            <>
+                              <Check className="h-3 w-3" />
+                              Copied!
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              Copy Raw Markdown
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
 
           {sending &&
